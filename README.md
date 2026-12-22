@@ -31,6 +31,7 @@ These can be changed while it runs, apart from `base_frame`.
 | Setting | Default | |
 |---|---|---|
 | `base_frame` | `base_link` | Robot frame |
+| `min_range` | 0.0 | Ignore readings this close to the sensor (m), such as the robot itself |
 | `floor_z` | 0.0 | Normal height of the floor in that frame (m) |
 | `obstacle_height` | 0.03 | Further than this above the floor is an obstacle (m) |
 | `max_height` | 0.5 | Ignore anything higher (m) |

@@ -50,6 +50,8 @@ class FloorFilter(Node):
     def __init__(self):
         super().__init__('depth_floor_filter')
         self.frame = self.declare_parameter('base_frame', 'base_link').value
+        # Drop readings this close to the sensor, such as the robot's own bumper
+        self.min_range = self.declare_parameter('min_range', 0.0).value
         self.settings = Settings(**{
             f.name: self.declare_parameter(f.name, f.default).value
             for f in dataclasses.fields(Settings)})
@@ -70,6 +72,9 @@ class FloorFilter(Node):
             return SetParametersResult(successful=False, reason='set base_frame at launch')
         self.settings = dataclasses.replace(
             self.settings, **{p.name: p.value for p in params if p.name in names})
+        for p in params:
+            if p.name == 'min_range':
+                self.min_range = p.value
         return SetParametersResult(successful=True)
 
     def check(self):
@@ -87,6 +92,9 @@ class FloorFilter(Node):
             return
         move = np.array([t.translation.x, t.translation.y, t.translation.z])
         points = points @ rotation(t.rotation).T + move
+        if self.min_range > 0:
+            with np.errstate(invalid='ignore'):
+                points[np.linalg.norm(points - move, axis=-1) < self.min_range] = np.nan
         r = analyse(points, self.settings, self.rng)
         if r.usable.any():
             self.last = self.get_clock().now()
