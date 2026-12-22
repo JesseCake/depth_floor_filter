@@ -12,7 +12,8 @@ from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2, PointField
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .floor import Settings, analyse
+from .floor import Settings, _drop_specks, analyse
+from .votes import VoteGrid
 
 
 def read_cloud(msg):
@@ -52,6 +53,11 @@ class FloorFilter(Node):
         self.frame = self.declare_parameter('base_frame', 'base_link').value
         # Drop readings this close to the sensor, such as the robot's own bumper
         self.min_range = self.declare_parameter('min_range', 0.0).value
+        # Voting in a frame fixed to the room; '' turns it off
+        self.vote_frame = self.declare_parameter('vote_frame', 'odom').value
+        self.vote = {k: self.declare_parameter(f'vote_{k}', v).value for k, v in
+                     (('cell', 0.02), ('window', 5), ('needed', 4), ('share', 0.5))}
+        self.grid = VoteGrid(**self.vote) if self.vote_frame else None
         self.settings = Settings(**{
             f.name: self.declare_parameter(f.name, f.default).value
             for f in dataclasses.fields(Settings)})
@@ -72,9 +78,19 @@ class FloorFilter(Node):
             return SetParametersResult(successful=False, reason='set base_frame at launch')
         self.settings = dataclasses.replace(
             self.settings, **{p.name: p.value for p in params if p.name in names})
+        vote = dict(self.vote)
         for p in params:
             if p.name == 'min_range':
                 self.min_range = p.value
+            elif p.name.startswith('vote_') and p.name[5:] in vote:
+                vote[p.name[5:]] = p.value
+            elif p.name == 'vote_frame':
+                self.vote_frame = p.value
+        try:
+            self.grid = VoteGrid(**vote) if self.vote_frame else None
+        except ValueError as e:
+            return SetParametersResult(successful=False, reason=str(e))
+        self.vote = vote
         return SetParametersResult(successful=True)
 
     def check(self):
@@ -98,12 +114,15 @@ class FloorFilter(Node):
         r = analyse(points, self.settings, self.rng)
         if r.usable.any():
             self.last = self.get_clock().now()
+        obstacle = r.obstacle
+        if self.grid is not None:
+            obstacle = self.voted(points, r, msg.header.stamp)
 
         # Publish heights above the real floor, so the robot's lean is taken out
         level = points.copy()
         level[..., 2] = r.height + self.settings.floor_z
         stamp = msg.header.stamp
-        self.obstacles.publish(write_cloud(level[r.obstacle], self.frame, stamp))
+        self.obstacles.publish(write_cloud(level[obstacle], self.frame, stamp))
         # With no floor in sight a low obstacle could be missed, so don't let
         # this picture wipe out anything that was seen earlier.
         if r.floor:
@@ -116,6 +135,27 @@ class FloorFilter(Node):
              if f else [float('nan')] * 3)
         out.vector.x, out.vector.y, out.vector.z = v
         self.tilt.publish(out)
+
+
+    def voted(self, points, r, stamp):
+        """Keep the obstacles that stay put in the room over several pictures."""
+        try:
+            try:
+                t = self.tf.lookup_transform(self.vote_frame, self.frame, Time.from_msg(stamp))
+            except TransformException:  # odometry not caught up yet: use its latest
+                t = self.tf.lookup_transform(self.vote_frame, self.frame, Time())
+            t = t.transform
+            room = points[..., :2] @ rotation(t.rotation)[:2, :2].T + [t.translation.x,
+                                                                        t.translation.y]
+        except TransformException as e:
+            self.get_logger().warning(f'No {self.vote_frame} frame ({e}); voting as if the '
+                                      'robot were standing still', throttle_duration_sec=10.0)
+            room = points[..., :2]
+        u = r.usable
+        voted = np.zeros_like(r.obstacle)
+        voted[u] = self.grid.update(room[u], r.obstacle[u])
+        dist = np.hypot(points[..., 0], points[..., 1])
+        return _drop_specks(voted, dist, self.settings.min_neighbours)
 
 
 def main():

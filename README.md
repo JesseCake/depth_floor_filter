@@ -32,6 +32,11 @@ These can be changed while it runs, apart from `base_frame`.
 |---|---|---|
 | `base_frame` | `base_link` | Robot frame |
 | `min_range` | 0.0 | Ignore readings this close to the sensor (m), such as the robot itself |
+| `vote_frame` | `odom` | Frame fixed to the room for voting (see below); `''` turns voting off |
+| `vote_cell` | 0.02 | Voting grid cell size (m) |
+| `vote_window` | 5 | Pictures remembered per cell (up to 16) |
+| `vote_needed` | 4 | Pictures out of those in which the cell must look like an obstacle |
+| `vote_share` | 0.5 | Share of a cell's points that must stand up for that picture to count |
 | `floor_z` | 0.0 | Normal height of the floor in that frame (m) |
 | `obstacle_height` | 0.03 | Further than this above the floor is an obstacle (m) |
 | `max_height` | 0.5 | Ignore anything higher (m) |
@@ -44,6 +49,22 @@ The rest are described in `depth_floor_filter/floor.py`.
 
 If the floor can't be found, because something is blocking it, the node uses its
 normal position and raises the cutoff with distance.
+
+### Voting
+
+Each reading jitters by several millimetres from picture to picture, so a low
+`obstacle_height` alone marks noise all over the floor. Voting removes it.
+Each picture's points are placed on a grid fixed to the room (`vote_frame`, the
+odometry frame), so a real object stays in the same cell while the robot moves.
+A cell counts as an obstacle in a picture when at least `vote_share` of its
+points stand up. Only cells that count in `vote_needed` of the last
+`vote_window` pictures that could see them are published.
+
+On a MaixSense A010 with a 1 cm `obstacle_height`, this cut false obstacles on
+open floor from about 76 points per picture to under 0.1, and still marked a
+2.3 cm object in every picture. It adds `vote_needed` pictures of delay, about
+0.3 s at 15 pictures a second. Without the vote frame it votes in the robot's
+frame, which only works while the robot stands still.
 
 ## Using it with Nav2
 
